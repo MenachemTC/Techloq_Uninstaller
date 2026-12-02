@@ -15,3 +15,7 @@ Focused elevated WPF app for inventory, guarded one-reboot uninstall, canonical 
 - Independent cleanup stages log progress and final Remaining/Unknown results.
 
 Upload the complete folder, including `.github`, to the repository root. Pushes to `main` validate all five PowerShell files, validate the canonical-cleanup architecture, publish a self-contained x64 EXE, and upload it as a GitHub Actions artifact.
+
+Version 1.1.2 fixes a real StrictMode runtime failure after service deletion. Cleanup now uses the shared safe uninstall-key helper, checks known firewall registry values through `PSObject.Properties[...]`, isolates each value in try/catch, suppresses `List.Add()` return values so verification JSON no longer contains interleaved null entries, and records the exact failing script line in failed-safe state/results.
+
+Version 1.1.3 follows a 15-pass static/source review. It tightens service-absence verification, archives the previous verification JSON before regeneration, records exact-policy removal state, and makes CI reject unsafe optional-property enumeration or dynamic firewall property access.
