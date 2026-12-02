@@ -1,0 +1,37 @@
+name: Build Techloq Uninstaller
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['TechloqUninstallerApp/**','.github/workflows/build-windows.yml','.github/build-trigger.txt']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Validate source and PowerShell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $required=@('TechloqUninstallerApp/App.xaml','TechloqUninstallerApp/App.xaml.cs','TechloqUninstallerApp/MainWindow.xaml','TechloqUninstallerApp/MainWindow.xaml.cs','TechloqUninstallerApp/app.manifest','TechloqUninstallerApp/TechloqUninstallerApp.csproj','TechloqUninstallerApp/Scripts/Techloq-OneReboot-Uninstaller.ps1','TechloqUninstallerApp/Scripts/Techloq-PostBoot-Cleanup-Recovery.ps1','TechloqUninstallerApp/Scripts/Techloq-PreUninstall-Inventory.ps1')
+          foreach($f in $required){if(!(Test-Path -LiteralPath $f -PathType Leaf)){throw "Missing: $f"}}
+          foreach($x in 'App.xaml','MainWindow.xaml','app.manifest','TechloqUninstallerApp.csproj'){[xml](Get-Content (Join-Path 'TechloqUninstallerApp' $x)-Raw)|Out-Null}
+          foreach($s in Get-ChildItem 'TechloqUninstallerApp/Scripts/*.ps1'){$t=$null;$e=$null;[Management.Automation.Language.Parser]::ParseFile($s.FullName,[ref]$t,[ref]$e)|Out-Null;if($e.Count){throw "Parser errors in $($s.Name):`n$($e|Out-String)"}}
+          $parent=Get-Content 'TechloqUninstallerApp/Scripts/Techloq-OneReboot-Uninstaller.ps1' -Raw
+          $m=[regex]::Match($parent,"(?s)\$child=@'\r?\n(?<Body>.*?)\r?\n'@")
+          if(!$m.Success){throw 'Generated cleanup child script missing.'}
+          $t=$null;$e=$null;[Management.Automation.Language.Parser]::ParseInput($m.Groups['Body'].Value,[ref]$t,[ref]$e)|Out-Null
+          if($e.Count){throw "Generated cleanup parser errors:`n$($e|Out-String)"}
+      - run: dotnet restore TechloqUninstallerApp/TechloqUninstallerApp.csproj -r win-x64
+      - run: dotnet publish TechloqUninstallerApp/TechloqUninstallerApp.csproj -c Release -r win-x64 --self-contained true --no-restore -p:PublishSingleFile=true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TechloqUninstaller-win-x64-${{ github.run_number }}
+          path: TechloqUninstallerApp/bin/Release/net10.0-windows/win-x64/publish/TechloqUninstaller.exe
+          if-no-files-found: error
