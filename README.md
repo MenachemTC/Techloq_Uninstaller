@@ -1,15 +1,17 @@
-# Techloq Uninstaller
+# Techloq Uninstaller 1.1.0
 
-Focused elevated WPF app containing only the Techloq inventory, guarded full one-reboot uninstall, standalone live cleanup recovery, and result/log review workflows from EndpointLabManager v3.5.4.
+Focused elevated WPF app for inventory, guarded one-reboot uninstall, canonical cleanup, verification, and explicit recovery.
 
-## Safety model
-- Inventory first.
-- Full uninstall creates an exact tpd.sys hash-deny policy and verified SYSTEM startup cleanup task.
-- Cleanup occurs only after post-reboot Code Integrity event 3077 plus stopped/absent tpd verification.
-- Failed verification preserves the policy, state, and task for recovery.
-- Standalone cleanup only performs validated artifact cleanup and never deploys a new policy, creates a task, or reboots.
-- Exact uninstall registration/cache, certificate, extensions, Start Menu, known firewall values, validated transient firewall rules, and positively identified mia temporary directories are handled using the v3.5.4 checks.
+## Safe architecture
+- `Techloq-Uninstall-Common.ps1` centralizes exact product fingerprints, safe registry-property access, state handling, and shared results.
+- `Techloq-PostBoot-Cleanup-Recovery.ps1` is the single canonical cleanup implementation for both Cleanup Only and the SYSTEM startup task.
+- The full uninstall copies the canonical cleanup and common module to `C:\Techloq-OneReboot`, parses them, records SHA-256 values in `State.json`, and schedules that exact staged file.
+- No embedded `$child=@'...'@` cleanup copy remains.
+- Explicit states include `PolicyPrepared`, `CleanupStaged`, `RebootRequired`, `BlockVerificationPending`, `CleanupPartial`, `FailedSafe`, `RemovalComplete`, and `RecoveryPolicyAndTaskRemoved`.
+- `Recovery / Diagnose` reports exact PolicyId presence, task presence/state, `tpd` service output, recent Code Integrity 3077 evidence, and result files.
+- `Remove policy + task` is a deliberate recovery action. It removes only the exact saved policy and cleanup task and performs no Techloq product cleanup.
+- Cleanup remains fail-closed. Verification failure preserves recovery state instead of performing automatic rollback.
+- Transient `TechloqFilterSetup` firewall-rule deletion and broad `mia*` temp enumeration remain skipped by design.
+- Independent cleanup stages log progress and final Remaining/Unknown results.
 
-Upload the complete folder, including `.github`, to a new GitHub repository. A push to `main` automatically validates PowerShell (including the generated child cleanup), publishes a self-contained x64 EXE, and uploads it as an Actions artifact.
-
-Version 1.0.2 intentionally skips transient `TechloqFilterSetup` firewall-rule deletion because the discovered rule can be stale or installer-owned. Cleanup continues through every remaining artifact and reports final Remaining/Unknown results after all checks. Inventory now treats missing firewall registry values and optional uninstall properties as NotFound instead of StrictMode errors.
+Upload the complete folder, including `.github`, to the repository root. Pushes to `main` validate all five PowerShell files, validate the canonical-cleanup architecture, publish a self-contained x64 EXE, and upload it as a GitHub Actions artifact.

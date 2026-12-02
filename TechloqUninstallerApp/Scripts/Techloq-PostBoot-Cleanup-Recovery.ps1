@@ -2,6 +2,9 @@
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param()
+$commonPath=Join-Path $PSScriptRoot 'Techloq-Uninstall-Common.ps1'
+if(-not(Test-Path -LiteralPath $commonPath -PathType Leaf)){throw "Shared common module missing: $commonPath"}
+. $commonPath
 $ErrorActionPreference='Continue'
 $WorkRoot='C:\Techloq-OneReboot'
 $StateFile=Join-Path $WorkRoot 'State.json'
@@ -16,6 +19,14 @@ function Log([string]$Message,[string]$Level='INFO'){$line='[{0}] [{1}] {2}' -f 
 function Verify([string]$Category,[string]$Name,[scriptblock]$Test){$status='Unknown';$details='';try{$exists=&$Test;$status=if($exists){'Remaining'}else{'Removed'}}catch{$details=$_.Exception.Message};[pscustomobject]@{Category=$Category;Name=$Name;Status=$status;Details=$details}}
 try{
  Log 'Manual live post-reboot cleanup recovery started. No reboot, policy deployment, or scheduled-task creation is included.' 'WARN'
+ $stateBefore=Get-TqState
+ if($stateBefore){
+  $expectedCleanup=[string](Get-TqPropertyValue $stateBefore 'CleanupScriptHash')
+  $expectedCommon=[string](Get-TqPropertyValue $stateBefore 'CommonScriptHash')
+  if($expectedCleanup){$actual=(Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash;if($actual-ne$expectedCleanup){throw "Cleanup script hash mismatch. Expected $expectedCleanup actual $actual."}}
+  if($expectedCommon){$actualCommon=(Get-FileHash -LiteralPath $commonPath -Algorithm SHA256).Hash;if($actualCommon-ne$expectedCommon){throw "Common module hash mismatch. Expected $expectedCommon actual $actualCommon."}}
+  Set-TqState @{Stage='BlockVerificationPending';RecoveryRequired=$true}
+ }
  $state=if(Test-Path $StateFile){try{Get-Content $StateFile -Raw|ConvertFrom-Json}catch{$null}}else{$null}
  $driver=if($state -and $state.Driver){[string]$state.Driver}else{'C:\Windows\System32\drivers\tpd.sys'}
  $product='C:\Program Files (x86)\Techloq Filter'
@@ -87,6 +98,6 @@ $script:TechloqInstallerTempDiscoveryError=$null
  $items.Add([pscustomobject]@{Category='InstallerTemp';Name='Techloq-marked mia temporary folders';Status='Skipped';Details='Broad temp-directory enumeration intentionally disabled; does not count as Remaining or Unknown.'})
  $remaining=@($items|Where-Object Status -eq 'Remaining').Count;$unknown=@($items|Where-Object Status -eq 'Unknown').Count
  [ordered]@{CheckedAt=(Get-Date).ToString('o');Mode='ManualLiveCleanup';Remaining=$remaining;Unknown=$unknown;Items=$items}|ConvertTo-Json -Depth 7|ForEach-Object{Write-Utf8 $Verification $_}
- if($remaining -eq 0 -and $unknown -eq 0){$message='SUCCESS: Manual live cleanup completed; no checked artifacts remain.';schtasks.exe /Delete /TN $TaskName /F 2>$null|Out-Null;Remove-Item $StateFile -Force -ErrorAction SilentlyContinue}else{$message="PARTIAL: Remaining=$remaining Unknown=$unknown. Review PostRemoval-Verification.json."}
+ if($remaining -eq 0 -and $unknown -eq 0){Set-TqState @{Stage='RemovalComplete';RecoveryRequired=$false};$message='SUCCESS: Manual live cleanup completed; no checked artifacts remain.';schtasks.exe /Delete /TN $TaskName /F 2>$null|Out-Null;Remove-Item $StateFile -Force -ErrorAction SilentlyContinue}else{Set-TqState @{Stage='CleanupPartial';RecoveryRequired=$true;Remaining=$remaining;Unknown=$unknown};$message="PARTIAL: Remaining=$remaining Unknown=$unknown. Review PostRemoval-Verification.json."}
  Write-Utf8 $Result $message;Log $message $(if($message -match'^SUCCESS'){'OK'}else{'WARN'});exit $(if($remaining -eq 0 -and $unknown -eq 0){0}else{21})
-}catch{Log $_.Exception.ToString() 'ERROR';Write-Utf8 $Result ('FAILED: '+$_.Exception.Message);exit 1}
+}catch{try{Set-TqState @{Stage='FailedSafe';RecoveryRequired=$true;LastError=$_.Exception.Message}}catch{};Log $_.Exception.ToString() 'ERROR';Write-Utf8 $Result ('FAILED SAFE: '+$_.Exception.Message);exit 1}

@@ -3,6 +3,9 @@
 [CmdletBinding()]
 param([string]$OutputPath = 'C:\ProgramData\EndpointLabManager\Techloq-PreUninstall-Inventory.json')
 Set-StrictMode -Version Latest
+$commonPath=Join-Path $PSScriptRoot 'Techloq-Uninstall-Common.ps1'
+if(-not(Test-Path -LiteralPath $commonPath -PathType Leaf)){throw "Shared common module missing: $commonPath"}
+. $commonPath
 $ErrorActionPreference='Continue'
 $items=New-Object System.Collections.Generic.List[object]
 function Add-Result([string]$Category,[string]$Name,[string]$Status,[string]$Details,[string]$ErrorType=''){
