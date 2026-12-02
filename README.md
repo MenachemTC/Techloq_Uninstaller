@@ -11,3 +11,5 @@ Focused elevated WPF app containing only the Techloq inventory, guarded full one
 - Exact uninstall registration/cache, certificate, extensions, Start Menu, known firewall values, validated transient firewall rules, and positively identified mia temporary directories are handled using the v3.5.4 checks.
 
 Upload the complete folder, including `.github`, to a new GitHub repository. A push to `main` automatically validates PowerShell (including the generated child cleanup), publishes a self-contained x64 EXE, and uploads it as an Actions artifact.
+
+Version 1.0.2 intentionally skips transient `TechloqFilterSetup` firewall-rule deletion because the discovered rule can be stale or installer-owned. Cleanup continues through every remaining artifact and reports final Remaining/Unknown results after all checks. Inventory now treats missing firewall registry values and optional uninstall properties as NotFound instead of StrictMode errors.
