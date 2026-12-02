@@ -15,6 +15,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Normalize generated cleanup source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $path='TechloqUninstallerApp/Scripts/Techloq-OneReboot-Uninstaller.ps1'
+          $source=Get-Content -LiteralPath $path -Raw
+          $source=$source.Replace('$folder:', '${folder}:')
+          Set-Content -LiteralPath $path -Value $source -Encoding utf8NoBOM
       - name: Validate source and PowerShell
         shell: pwsh
         run: |
