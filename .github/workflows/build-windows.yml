@@ -15,27 +15,29 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Normalize generated cleanup source
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $path='TechloqUninstallerApp/Scripts/Techloq-OneReboot-Uninstaller.ps1'
-          $source=Get-Content -LiteralPath $path -Raw
-          $source=$source.Replace('$folder:', '${folder}:')
-          Set-Content -LiteralPath $path -Value $source -Encoding utf8NoBOM
       - name: Validate source and PowerShell
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          $required=@('TechloqUninstallerApp/App.xaml','TechloqUninstallerApp/App.xaml.cs','TechloqUninstallerApp/MainWindow.xaml','TechloqUninstallerApp/MainWindow.xaml.cs','TechloqUninstallerApp/app.manifest','TechloqUninstallerApp/TechloqUninstallerApp.csproj','TechloqUninstallerApp/Scripts/Techloq-OneReboot-Uninstaller.ps1','TechloqUninstallerApp/Scripts/Techloq-PostBoot-Cleanup-Recovery.ps1','TechloqUninstallerApp/Scripts/Techloq-PreUninstall-Inventory.ps1')
-          foreach($f in $required){if(!(Test-Path -LiteralPath $f -PathType Leaf)){throw "Missing: $f"}}
-          foreach($x in 'App.xaml','MainWindow.xaml','app.manifest','TechloqUninstallerApp.csproj'){[xml](Get-Content (Join-Path 'TechloqUninstallerApp' $x)-Raw)|Out-Null}
-          foreach($s in Get-ChildItem 'TechloqUninstallerApp/Scripts/*.ps1'){$t=$null;$e=$null;[Management.Automation.Language.Parser]::ParseFile($s.FullName,[ref]$t,[ref]$e)|Out-Null;if($e.Count){throw "Parser errors in $($s.Name):`n$($e|Out-String)"}}
+          $required=@(
+            'TechloqUninstallerApp/App.xaml','TechloqUninstallerApp/App.xaml.cs',
+            'TechloqUninstallerApp/MainWindow.xaml','TechloqUninstallerApp/MainWindow.xaml.cs',
+            'TechloqUninstallerApp/app.manifest','TechloqUninstallerApp/TechloqUninstallerApp.csproj',
+            'TechloqUninstallerApp/Scripts/Techloq-Uninstall-Common.ps1',
+            'TechloqUninstallerApp/Scripts/Techloq-OneReboot-Uninstaller.ps1',
+            'TechloqUninstallerApp/Scripts/Techloq-PostBoot-Cleanup-Recovery.ps1',
+            'TechloqUninstallerApp/Scripts/Techloq-PreUninstall-Inventory.ps1',
+            'TechloqUninstallerApp/Scripts/Techloq-Recovery-Diagnose.ps1')
+          foreach($file in $required){if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Missing: $file"}}
+          foreach($xml in 'App.xaml','MainWindow.xaml','app.manifest','TechloqUninstallerApp.csproj'){[xml](Get-Content (Join-Path 'TechloqUninstallerApp' $xml)-Raw)|Out-Null}
+          foreach($script in Get-ChildItem 'TechloqUninstallerApp/Scripts/*.ps1'){
+            $tokens=$null;$errors=$null
+            [Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$errors)|Out-Null
+            if($errors.Count){throw "Parser errors in $($script.Name):`n$($errors|Out-String)"}
+          }
           $parent=Get-Content 'TechloqUninstallerApp/Scripts/Techloq-OneReboot-Uninstaller.ps1' -Raw
-          $m=[regex]::Match($parent,"(?s)\$child=@'\r?\n(?<Body>.*?)\r?\n'@")
-          if(!$m.Success){throw 'Generated cleanup child script missing.'}
-          $t=$null;$e=$null;[Management.Automation.Language.Parser]::ParseInput($m.Groups['Body'].Value,[ref]$t,[ref]$e)|Out-Null
-          if($e.Count){throw "Generated cleanup parser errors:`n$($e|Out-String)"}
+          if($parent.Contains("`$child=@'")){throw 'Embedded cleanup child still exists; canonical cleanup staging is required.'}
+          foreach($requiredText in @('Techloq-PostBoot-Cleanup-Recovery.ps1','Techloq-Uninstall-Common.ps1','CleanupScriptHash','CommonScriptHash')){if($parent -notmatch [regex]::Escape($requiredText)){throw "Canonical staging marker missing: $requiredText"}}
       - run: dotnet restore TechloqUninstallerApp/TechloqUninstallerApp.csproj -r win-x64
       - run: dotnet publish TechloqUninstallerApp/TechloqUninstallerApp.csproj -c Release -r win-x64 --self-contained true --no-restore -p:PublishSingleFile=true
       - uses: actions/upload-artifact@v4
