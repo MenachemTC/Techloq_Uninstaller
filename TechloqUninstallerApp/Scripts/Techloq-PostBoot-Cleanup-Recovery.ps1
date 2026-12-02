@@ -1,0 +1,86 @@
+#Requires -Version 5.1
+#Requires -RunAsAdministrator
+[CmdletBinding()]
+param()
+$ErrorActionPreference='Continue'
+$WorkRoot='C:\Techloq-OneReboot'
+$StateFile=Join-Path $WorkRoot 'State.json'
+$TaskName='Techloq-OneReboot-Cleanup'
+$Log=Join-Path $WorkRoot 'Techloq-Removal.log'
+$Result=Join-Path $WorkRoot 'Techloq-Removal-Result.txt'
+$Verification=Join-Path $WorkRoot 'PostRemoval-Verification.json'
+$Utf8NoBom=New-Object Text.UTF8Encoding($false)
+New-Item -ItemType Directory -Path $WorkRoot -Force|Out-Null
+function Write-Utf8([string]$Path,[string]$Text){[IO.File]::WriteAllText([IO.Path]::GetFullPath($Path),$Text,$Utf8NoBom)}
+function Log([string]$Message,[string]$Level='INFO'){$line='[{0}] [{1}] {2}' -f (Get-Date -Format s),$Level,$Message;[IO.File]::AppendAllText([IO.Path]::GetFullPath($Log),$line+[Environment]::NewLine,$Utf8NoBom);Write-Output $line}
+function Verify([string]$Category,[string]$Name,[scriptblock]$Test){$status='Unknown';$details='';try{$exists=&$Test;$status=if($exists){'Remaining'}else{'Removed'}}catch{$details=$_.Exception.Message};[pscustomobject]@{Category=$Category;Name=$Name;Status=$status;Details=$details}}
+try{
+ Log 'Manual live post-reboot cleanup recovery started. No reboot, policy deployment, or scheduled-task creation is included.' 'WARN'
+ $state=if(Test-Path $StateFile){try{Get-Content $StateFile -Raw|ConvertFrom-Json}catch{$null}}else{$null}
+ $driver=if($state -and $state.Driver){[string]$state.Driver}else{'C:\Windows\System32\drivers\tpd.sys'}
+ $product='C:\Program Files (x86)\Techloq Filter'
+ $UninstallGuid='{BC2750CF-FFD0-49E9-966A-AE72A58ADF1C}'
+ $InstallerCache='C:\ProgramData\{BC2750CF-FFD0-49E9-966A-AE72A58ADF1C}'
+ $StartMenuFolder='C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Techloq Filter'
+ $FirewallRuleNames=@('{ADC2A8AD-E549-421A-8AAD-5139FE8DB92A}','{FBD11B87-34D8-4762-B5BC-4DA96D610301}')
+ $UninstallRoots=@('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
+ function Get-ExactTechloqUninstallKeys{foreach($root in $UninstallRoots){if(!(Test-Path $root)){continue};foreach($key in Get-ChildItem $root -ErrorAction SilentlyContinue){$item=Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue;$joined=@([string]$item.UninstallString,[string]$item.ModifyPath,[string]$item.DisplayIcon)-join ' ';if([string]$item.DisplayName -eq 'Techloq Filter' -and [string]$item.Publisher -eq 'TechLoq' -and [string]$item.InstallLocation -eq $product -and $joined -match [regex]::Escape($UninstallGuid)){[pscustomobject]@{Path=$key.PSPath}}}}}
+
+$script:TechloqSetupFirewallDiscoveryError=$null
+$script:TechloqInstallerTempDiscoveryError=$null
+ function Get-TechloqSetupFirewallRules{
+  try{
+   if(!(Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue)){$script:TechloqSetupFirewallDiscoveryError='NetSecurity cmdlets are unavailable';Log $script:TechloqSetupFirewallDiscoveryError 'WARN';return @()}
+   $found=New-Object Collections.Generic.List[object]
+   foreach($rule in @(Get-NetFirewallRule -DisplayName 'TechloqFilterSetup' -ErrorAction SilentlyContinue)){
+    try{$filters=@($rule|Get-NetFirewallApplicationFilter -ErrorAction Stop);$program=($filters|Select-Object -First 1 -ExpandProperty Program -ErrorAction SilentlyContinue);$exactProgram=([string]$program -match '(?i)\\ProgramData\\mia[^\\]*\.tmp\\TechloqFilterSetup\.exe$');if($rule.Direction -eq 'Outbound' -and $exactProgram){$found.Add([pscustomobject]@{Rule=$rule;Name=[string]$rule.Name;Program=[string]$program})}}catch{$script:TechloqSetupFirewallDiscoveryError=$_.Exception.Message;Log "Unable to inspect firewall rule $($rule.Name): ${script:TechloqSetupFirewallDiscoveryError}" 'WARN'}
+   }
+   return @($found)
+  }catch{$script:TechloqSetupFirewallDiscoveryError=$_.Exception.Message;Log "Transient firewall-rule discovery failed: ${script:TechloqSetupFirewallDiscoveryError}" 'WARN';return @()}
+ }
+ function Get-TechloqInstallerTempFolders{
+  try{
+   $roots=@('C:\ProgramData');$usersRoot='C:\Users';if(Test-Path $usersRoot){$roots+=@(Get-ChildItem $usersRoot -Directory -ErrorAction SilentlyContinue|ForEach-Object{Join-Path $_.FullName 'AppData\Local\Temp'})}
+   $found=New-Object Collections.Generic.List[string]
+   foreach($searchRoot in $roots){if(!(Test-Path $searchRoot)){continue};foreach($dir in @(Get-ChildItem $searchRoot -Directory -Filter 'mia*' -ErrorAction SilentlyContinue)){try{$markers=@('TechloqFilterSetup.exe','TechloqFilterSetup.msi','uninstallchallendge.dfm','uninstallchallendge.dfm.miaf')|Where-Object{Test-Path -LiteralPath (Join-Path $dir.FullName $_)};if($markers.Count -gt 0){$found.Add($dir.FullName)}}catch{$script:TechloqInstallerTempDiscoveryError=$_.Exception.Message;Log "Unable to inspect temporary installer folder $($dir.FullName): ${script:TechloqInstallerTempDiscoveryError}" 'WARN'}}}
+   return @($found|Select-Object -Unique)
+  }catch{$script:TechloqInstallerTempDiscoveryError=$_.Exception.Message;Log "Temporary installer folder discovery failed: ${script:TechloqInstallerTempDiscoveryError}" 'WARN';return @()}
+ }
+ function Test-TechloqInstallerCache{if(!(Test-Path $InstallerCache -PathType Container)){return $false};$setup=Join-Path $InstallerCache 'TechloqFilterSetup.exe';if(!(Test-Path $setup -PathType Leaf)){return $false};$v=(Get-Item $setup).VersionInfo;return ([string]::Equals(([string]$v.CompanyName).Trim(),'TechLoq',[StringComparison]::OrdinalIgnoreCase) -and [string]::Equals(([string]$v.ProductName).Trim(),'Techloq Filter',[StringComparison]::OrdinalIgnoreCase) -and [string]::Equals((Split-Path $setup -Leaf),'TechloqFilterSetup.exe',[StringComparison]::OrdinalIgnoreCase))}
+
+ 'tps','tpd','WindowsFilterService','WindowsFilterUpdateService'|ForEach-Object{sc.exe stop $_ 2>$null|Out-Null}
+ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object{$_.ExecutablePath -and $_.ExecutablePath.StartsWith($product,[StringComparison]::OrdinalIgnoreCase)}|ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}
+ 'tps','tpd','WindowsFilterService','WindowsFilterUpdateService'|ForEach-Object{sc.exe delete $_ 2>$null|Out-Null}
+ foreach($path in @($driver,'C:\Windows\System32\tps.exe',$product,'C:\Windows\Logs\Techloq')){if($path -and (Test-Path -LiteralPath $path)){Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue}}
+ foreach($key in @('HKLM:\SOFTWARE\WFA','HKLM:\SYSTEM\CurrentControlSet\Services\tpd','HKLM:\SYSTEM\CurrentControlSet\Services\tps','HKLM:\SYSTEM\CurrentControlSet\Services\WindowsFilterService','HKLM:\SYSTEM\CurrentControlSet\Services\WindowsFilterUpdateService')){if(Test-Path $key){Remove-Item $key -Recurse -Force -ErrorAction SilentlyContinue}}
+
+ $exactUninstallKeys=@(Get-ExactTechloqUninstallKeys);foreach($entry in $exactUninstallKeys){Log "Removing validated installed-app registration: $($entry.Path)";Remove-Item $entry.Path -Recurse -Force -ErrorAction SilentlyContinue}
+ if(Test-TechloqInstallerCache){Log "Removing validated InstallAware cache: $InstallerCache";Remove-Item $InstallerCache -Recurse -Force -ErrorAction SilentlyContinue}elseif(Test-Path $InstallerCache){Log "Retaining installer cache because metadata did not exactly identify Techloq Filter: $InstallerCache" 'WARN'}
+
+ if(Test-Path -LiteralPath $StartMenuFolder){Log "Removing Techloq Start Menu folder: $StartMenuFolder";Remove-Item -LiteralPath $StartMenuFolder -Recurse -Force -ErrorAction SilentlyContinue}
+ foreach($ruleName in $FirewallRuleNames){$rulePath="HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";if((Get-ItemProperty -LiteralPath $rulePath -Name $ruleName -ErrorAction SilentlyContinue).$ruleName){Log "Removing exact Techloq firewall rule value: $ruleName";Remove-ItemProperty -LiteralPath $rulePath -Name $ruleName -Force -ErrorAction SilentlyContinue}}
+
+ try{foreach($entry in @(Get-TechloqSetupFirewallRules)){try{Log "Removing validated transient setup firewall rule: $($entry.Name) [$($entry.Program)]";Remove-NetFirewallRule -Name $entry.Name -ErrorAction Stop}catch{Log "Unable to remove transient firewall rule $($entry.Name): $($_.Exception.Message)" 'WARN'}}}catch{Log "Transient firewall-rule cleanup failed: $($_.Exception.Message)" 'WARN'}
+ try{foreach($folder in @(Get-TechloqInstallerTempFolders)){try{Log "Removing positively identified Techloq installer temp folder: $folder";Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop}catch{Log "Unable to remove installer temp folder $folder: $($_.Exception.Message)" 'WARN'}}}catch{Log "Temporary installer folder cleanup failed: $($_.Exception.Message)" 'WARN'}
+ $thumb='5877DC483C7F3B9699D626B941127A4662FA1EAF';Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\CA -ErrorAction SilentlyContinue|Where-Object Thumbprint -eq $thumb|Remove-Item -Force -ErrorAction SilentlyContinue
+ $ext='mihddcincafndpppmnblllhmedodgicc';foreach($key in @("HKLM:\SOFTWARE\Google\Chrome\Extensions\$ext","HKLM:\SOFTWARE\WOW6432Node\Google\Chrome\Extensions\$ext","HKLM:\SOFTWARE\Microsoft\Edge\Extensions\$ext","HKLM:\SOFTWARE\WOW6432Node\Microsoft\Edge\Extensions\$ext")){if(Test-Path $key){Remove-Item $key -Recurse -Force -ErrorAction SilentlyContinue}}
+ if($state -and $state.PolicyId){$output=& "$env:windir\System32\CiTool.exe" -rp ([string]$state.PolicyId) 2>&1;$exit=$LASTEXITCODE;if($exit -ne 0){$output=& "$env:windir\System32\CiTool.exe" --remove-policy ([string]$state.PolicyId) -json 2>&1;$exit=$LASTEXITCODE};if($exit -ne 0){Log "Exact policy removal failed exit=$exit. State retained. $($output|Out-String)" 'ERROR'}else{Log 'Exact saved policy removed.' 'OK'}}else{Log 'No State.json/PolicyId remains; exact policy removal was skipped.' 'WARN'}
+ $items=New-Object Collections.Generic.List[object]
+ foreach($service in 'tps','tpd','WindowsFilterService','WindowsFilterUpdateService'){$items.Add((Verify 'Service' $service {((sc.exe query $service 2>&1|Out-String)-notmatch'1060')}))}
+ foreach($path in @($driver,'C:\Windows\System32\tps.exe',$product,'C:\Windows\Logs\Techloq')){$items.Add((Verify 'FileSystem' $path {Test-Path -LiteralPath $path}))}
+ foreach($key in @('HKLM:\SOFTWARE\WFA','HKLM:\SYSTEM\CurrentControlSet\Services\tpd','HKLM:\SYSTEM\CurrentControlSet\Services\tps','HKLM:\SYSTEM\CurrentControlSet\Services\WindowsFilterService','HKLM:\SYSTEM\CurrentControlSet\Services\WindowsFilterUpdateService')){$items.Add((Verify 'Registry' $key {Test-Path $key}))}
+ $items.Add((Verify 'Certificate' $thumb {(Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\CA -ErrorAction Stop|Where-Object Thumbprint -eq $thumb).Count -gt 0}))
+
+
+ $items.Add((Verify 'StartMenu' $StartMenuFolder {Test-Path -LiteralPath $StartMenuFolder}))
+ foreach($ruleName in $FirewallRuleNames){$items.Add((Verify 'FirewallRule' $ruleName {$rulePath='HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules';$property=Get-ItemProperty -LiteralPath $rulePath -Name $ruleName -ErrorAction SilentlyContinue;return ($null -ne $property -and $null -ne $property.PSObject.Properties[$ruleName])}))}
+ $items.Add((Verify 'InstalledApp' 'Techloq Filter exact uninstall registration' {@(Get-ExactTechloqUninstallKeys).Count -gt 0}))
+ $items.Add((Verify 'InstallerCache' $InstallerCache {Test-Path $InstallerCache}))
+
+ $items.Add((Verify 'SetupFirewallRule' 'TechloqFilterSetup outbound temp rule' {$rules=@(Get-TechloqSetupFirewallRules);if($script:TechloqSetupFirewallDiscoveryError){throw $script:TechloqSetupFirewallDiscoveryError};return $rules.Count -gt 0}))
+ $items.Add((Verify 'InstallerTemp' 'Techloq-marked mia temporary folders' {$folders=@(Get-TechloqInstallerTempFolders);if($script:TechloqInstallerTempDiscoveryError){throw $script:TechloqInstallerTempDiscoveryError};return $folders.Count -gt 0}))
+ $remaining=@($items|Where-Object Status -eq 'Remaining').Count;$unknown=@($items|Where-Object Status -eq 'Unknown').Count
+ [ordered]@{CheckedAt=(Get-Date).ToString('o');Mode='ManualLiveCleanup';Remaining=$remaining;Unknown=$unknown;Items=$items}|ConvertTo-Json -Depth 7|ForEach-Object{Write-Utf8 $Verification $_}
+ if($remaining -eq 0 -and $unknown -eq 0){$message='SUCCESS: Manual live cleanup completed; no checked artifacts remain.';schtasks.exe /Delete /TN $TaskName /F 2>$null|Out-Null;Remove-Item $StateFile -Force -ErrorAction SilentlyContinue}else{$message="PARTIAL: Remaining=$remaining Unknown=$unknown. Review PostRemoval-Verification.json."}
+ Write-Utf8 $Result $message;Log $message $(if($message -match'^SUCCESS'){'OK'}else{'WARN'});exit $(if($remaining -eq 0 -and $unknown -eq 0){0}else{21})
+}catch{Log $_.Exception.ToString() 'ERROR';Write-Utf8 $Result ('FAILED: '+$_.Exception.Message);exit 1}
