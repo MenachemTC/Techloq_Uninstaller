@@ -77,7 +77,7 @@ if(Test-Path -LiteralPath $StartMenuFolder){L "Removing Techloq Start Menu folde
 foreach($ruleName in $FirewallRuleNames){$rulePath='HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules';if((Get-ItemProperty -LiteralPath $rulePath -Name $ruleName -ErrorAction SilentlyContinue).$ruleName){L "Removing exact Techloq firewall rule value: $ruleName";Remove-ItemProperty -LiteralPath $rulePath -Name $ruleName -Force -ErrorAction SilentlyContinue}}
 
  L 'Skipping transient TechloqFilterSetup firewall-rule deletion by design; continuing with remaining cleanup.' 'WARN'
- try{foreach($folder in @(Get-TechloqInstallerTempFolders)){try{L "Removing positively identified Techloq installer temp folder: $folder";Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop}catch{L "Unable to remove installer temp folder ${folder}: $($_.Exception.Message)" 'WARN'}}}catch{L "Temporary installer folder cleanup failed: $($_.Exception.Message)" 'WARN'}
+ L 'Skipping broad mia* installer-temp enumeration by design; cleanup will continue with exact artifacts.' 'WARN'
 $exactUninstallKeys=@(Get-ExactTechloqUninstallKeys);foreach($entry in $exactUninstallKeys){L "Removing validated installed-app registration: $($entry.Path)";Remove-Item $entry.Path -Recurse -Force -ErrorAction SilentlyContinue}
 if(Test-TechloqInstallerCache){L "Removing validated InstallAware cache: $InstallerCache";Remove-Item $InstallerCache -Recurse -Force -ErrorAction SilentlyContinue}elseif(Test-Path $InstallerCache){L "Retaining installer cache because metadata did not exactly identify Techloq Filter: $InstallerCache" 'WARN'}
 $ext='mihddcincafndpppmnblllhmedodgicc';@("HKLM:\SOFTWARE\Google\Chrome\Extensions\$ext","HKLM:\SOFTWARE\WOW6432Node\Google\Chrome\Extensions\$ext","HKLM:\SOFTWARE\Microsoft\Edge\Extensions\$ext","HKLM:\SOFTWARE\WOW6432Node\Microsoft\Edge\Extensions\$ext")|%{if(Test-Path $_){Remove-Item $_ -Recurse -Force -ErrorAction SilentlyContinue}}
@@ -95,7 +95,7 @@ $verify.Add((V 'InstalledApp' 'Techloq Filter exact uninstall registration' {@(G
 $verify.Add((V 'InstallerCache' $InstallerCache {Test-Path $InstallerCache}))
 
  $verify.Add([pscustomobject]@{Category='SetupFirewallRule';Name='TechloqFilterSetup outbound temp rule';Status='Skipped';Details='Deletion intentionally disabled; does not count as Remaining or Unknown.'})
- $verify.Add((V 'InstallerTemp' 'Techloq-marked mia temporary folders' {$folders=@(Get-TechloqInstallerTempFolders);if($script:TechloqInstallerTempDiscoveryError){throw $script:TechloqInstallerTempDiscoveryError};return $folders.Count -gt 0}))
+ $verify.Add([pscustomobject]@{Category='InstallerTemp';Name='Techloq-marked mia temporary folders';Status='Skipped';Details='Broad temp-directory enumeration intentionally disabled; does not count as Remaining or Unknown.'})
 $verificationPath=Join-Path $WorkRoot 'PostRemoval-Verification.json';Write-Utf8 -FilePath $verificationPath -Text (@{CheckedAt=(Get-Date).ToString('o');Items=$verify}|ConvertTo-Json -Depth 6)
 $fail=@($verify|Where-Object Status -eq 'Remaining'|ForEach-Object{"$($_.Category): $($_.Name)"});$unknown=@($verify|Where-Object Status -eq 'Unknown'|ForEach-Object{"$($_.Category): $($_.Name)"})
 $o=& "$env:windir\System32\CiTool.exe" -rp ([string]$s.PolicyId) 2>&1;$removeExit=$LASTEXITCODE

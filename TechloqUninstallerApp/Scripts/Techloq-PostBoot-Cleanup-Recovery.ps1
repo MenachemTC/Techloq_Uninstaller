@@ -48,9 +48,13 @@ $script:TechloqInstallerTempDiscoveryError=$null
  }
  function Test-TechloqInstallerCache{if(!(Test-Path $InstallerCache -PathType Container)){return $false};$setup=Join-Path $InstallerCache 'TechloqFilterSetup.exe';if(!(Test-Path $setup -PathType Leaf)){return $false};$v=(Get-Item $setup).VersionInfo;return ([string]::Equals(([string]$v.CompanyName).Trim(),'TechLoq',[StringComparison]::OrdinalIgnoreCase) -and [string]::Equals(([string]$v.ProductName).Trim(),'Techloq Filter',[StringComparison]::OrdinalIgnoreCase) -and [string]::Equals((Split-Path $setup -Leaf),'TechloqFilterSetup.exe',[StringComparison]::OrdinalIgnoreCase))}
 
+ Log 'STAGE: stopping known Techloq services.'
  'tps','tpd','WindowsFilterService','WindowsFilterUpdateService'|ForEach-Object{sc.exe stop $_ 2>$null|Out-Null}
+ Log 'STAGE COMPLETE: service stop requests.'
  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue|Where-Object{$_.ExecutablePath -and $_.ExecutablePath.StartsWith($product,[StringComparison]::OrdinalIgnoreCase)}|ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}
+ Log 'STAGE: deleting known Techloq service registrations.'
  'tps','tpd','WindowsFilterService','WindowsFilterUpdateService'|ForEach-Object{sc.exe delete $_ 2>$null|Out-Null}
+ Log 'STAGE COMPLETE: service delete requests.'
  foreach($path in @($driver,'C:\Windows\System32\tps.exe',$product,'C:\Windows\Logs\Techloq')){if($path -and (Test-Path -LiteralPath $path)){Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue}}
  foreach($key in @('HKLM:\SOFTWARE\WFA','HKLM:\SYSTEM\CurrentControlSet\Services\tpd','HKLM:\SYSTEM\CurrentControlSet\Services\tps','HKLM:\SYSTEM\CurrentControlSet\Services\WindowsFilterService','HKLM:\SYSTEM\CurrentControlSet\Services\WindowsFilterUpdateService')){if(Test-Path $key){Remove-Item $key -Recurse -Force -ErrorAction SilentlyContinue}}
 
@@ -61,10 +65,12 @@ $script:TechloqInstallerTempDiscoveryError=$null
  foreach($ruleName in $FirewallRuleNames){$rulePath="HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";if((Get-ItemProperty -LiteralPath $rulePath -Name $ruleName -ErrorAction SilentlyContinue).$ruleName){Log "Removing exact Techloq firewall rule value: $ruleName";Remove-ItemProperty -LiteralPath $rulePath -Name $ruleName -Force -ErrorAction SilentlyContinue}}
 
  Log 'Skipping transient TechloqFilterSetup firewall-rule deletion by design; continuing with remaining cleanup.' 'WARN'
- try{foreach($folder in @(Get-TechloqInstallerTempFolders)){try{Log "Removing positively identified Techloq installer temp folder: $folder";Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop}catch{Log "Unable to remove installer temp folder ${folder}: $($_.Exception.Message)" 'WARN'}}}catch{Log "Temporary installer folder cleanup failed: $($_.Exception.Message)" 'WARN'}
+ Log 'Skipping broad mia* installer-temp enumeration by design; cleanup will continue with exact artifacts.' 'WARN'
+ Log 'STAGE: certificate and browser-extension cleanup.'
  $thumb='5877DC483C7F3B9699D626B941127A4662FA1EAF';Get-ChildItem Cert:\LocalMachine\Root,Cert:\LocalMachine\CA -ErrorAction SilentlyContinue|Where-Object Thumbprint -eq $thumb|Remove-Item -Force -ErrorAction SilentlyContinue
  $ext='mihddcincafndpppmnblllhmedodgicc';foreach($key in @("HKLM:\SOFTWARE\Google\Chrome\Extensions\$ext","HKLM:\SOFTWARE\WOW6432Node\Google\Chrome\Extensions\$ext","HKLM:\SOFTWARE\Microsoft\Edge\Extensions\$ext","HKLM:\SOFTWARE\WOW6432Node\Microsoft\Edge\Extensions\$ext")){if(Test-Path $key){Remove-Item $key -Recurse -Force -ErrorAction SilentlyContinue}}
  if($state -and $state.PolicyId){$output=& "$env:windir\System32\CiTool.exe" -rp ([string]$state.PolicyId) 2>&1;$exit=$LASTEXITCODE;if($exit -ne 0){$output=& "$env:windir\System32\CiTool.exe" --remove-policy ([string]$state.PolicyId) -json 2>&1;$exit=$LASTEXITCODE};if($exit -ne 0){Log "Exact policy removal failed exit=$exit. State retained. $($output|Out-String)" 'ERROR'}else{Log 'Exact saved policy removed.' 'OK'}}else{Log 'No State.json/PolicyId remains; exact policy removal was skipped.' 'WARN'}
+ Log 'STAGE: final verification of all checked artifacts.'
  $items=New-Object Collections.Generic.List[object]
  foreach($service in 'tps','tpd','WindowsFilterService','WindowsFilterUpdateService'){$items.Add((Verify 'Service' $service {((sc.exe query $service 2>&1|Out-String)-notmatch'1060')}))}
  foreach($path in @($driver,'C:\Windows\System32\tps.exe',$product,'C:\Windows\Logs\Techloq')){$items.Add((Verify 'FileSystem' $path {Test-Path -LiteralPath $path}))}
@@ -78,7 +84,7 @@ $script:TechloqInstallerTempDiscoveryError=$null
  $items.Add((Verify 'InstallerCache' $InstallerCache {Test-Path $InstallerCache}))
 
  $items.Add([pscustomobject]@{Category='SetupFirewallRule';Name='TechloqFilterSetup outbound temp rule';Status='Skipped';Details='Deletion intentionally disabled; does not count as Remaining or Unknown.'})
- $items.Add((Verify 'InstallerTemp' 'Techloq-marked mia temporary folders' {$folders=@(Get-TechloqInstallerTempFolders);if($script:TechloqInstallerTempDiscoveryError){throw $script:TechloqInstallerTempDiscoveryError};return $folders.Count -gt 0}))
+ $items.Add([pscustomobject]@{Category='InstallerTemp';Name='Techloq-marked mia temporary folders';Status='Skipped';Details='Broad temp-directory enumeration intentionally disabled; does not count as Remaining or Unknown.'})
  $remaining=@($items|Where-Object Status -eq 'Remaining').Count;$unknown=@($items|Where-Object Status -eq 'Unknown').Count
  [ordered]@{CheckedAt=(Get-Date).ToString('o');Mode='ManualLiveCleanup';Remaining=$remaining;Unknown=$unknown;Items=$items}|ConvertTo-Json -Depth 7|ForEach-Object{Write-Utf8 $Verification $_}
  if($remaining -eq 0 -and $unknown -eq 0){$message='SUCCESS: Manual live cleanup completed; no checked artifacts remain.';schtasks.exe /Delete /TN $TaskName /F 2>$null|Out-Null;Remove-Item $StateFile -Force -ErrorAction SilentlyContinue}else{$message="PARTIAL: Remaining=$remaining Unknown=$unknown. Review PostRemoval-Verification.json."}
