@@ -24,7 +24,7 @@ public partial class MainWindow : Window
     {
         var root = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "TechloqUninstaller", "Scripts", "1.1.3");
+            "TechloqUninstaller", "Scripts", "1.2.0");
         Directory.CreateDirectory(root);
         var assembly = Assembly.GetExecutingAssembly();
         const string prefix = "TechloqUninstaller.Scripts.";
@@ -62,7 +62,7 @@ public partial class MainWindow : Window
     private void Cleanup_Click(object sender, RoutedEventArgs e)
     {
         if (MessageBox.Show("Run canonical cleanup immediately without deploying a new policy or rebooting?", "Run cleanup only", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
-            RunScript("Techloq-PostBoot-Cleanup-Recovery.ps1", "Cleanup", true);
+            RunScript("Techloq-PostBoot-Cleanup-Recovery.ps1", "Cleanup", false, "-Mode", "ManualCleanup");
     }
 
     private void Diagnose_Click(object sender, RoutedEventArgs e) => RunScript("Techloq-Recovery-Diagnose.ps1", "Recovery diagnosis", false);
@@ -70,7 +70,7 @@ public partial class MainWindow : Window
     private void Recovery_Click(object sender, RoutedEventArgs e)
     {
         if (MessageBox.Show("Remove only the exact saved temporary policy and SYSTEM cleanup task? This does not run Techloq product cleanup.", "Explicit recovery", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
-            RunScript("Techloq-Recovery-Diagnose.ps1", "Explicit policy/task recovery", true, "-RemovePolicyAndTask");
+            RunScript("Techloq-Recovery-Diagnose.ps1", "Explicit policy/task recovery", false, "-RemovePolicyAndTask");
     }
 
     private void Status_Click(object sender, RoutedEventArgs e) => AppendCurrentState();
@@ -154,10 +154,17 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (activeProcess is { HasExited: false } && criticalOperation)
+        if (activeProcess is { HasExited: false } process)
         {
-            MessageBox.Show("A protected operation is running. The app cannot close yet.");
-            e.Cancel = true;
+            var answer = MessageBox.Show(
+                criticalOperation
+                    ? "A protected full-uninstall preparation is running. Closing will stop the PowerShell wrapper. Close anyway?"
+                    : "An operation is running. Stop it and close the app?",
+                "Close Techloq Uninstaller",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (answer != MessageBoxResult.Yes) { e.Cancel = true; return; }
+            try { process.Kill(true); } catch { }
         }
     }
 

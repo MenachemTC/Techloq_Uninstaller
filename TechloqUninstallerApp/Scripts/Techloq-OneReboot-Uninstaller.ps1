@@ -42,8 +42,8 @@ $t=$null;$e=$null;[void][Management.Automation.Language.Parser]::ParseFile($clea
 L "Staged canonical cleanup script. SHA256=$cleanupHash" 'OK'
 L "Staged shared common module. SHA256=$commonHash" 'OK'
 $state=Get-Content $StateFile -Raw|ConvertFrom-Json;$state.Stage='CleanupStaged';$state|Add-Member -NotePropertyName CleanupScriptHash -NotePropertyValue $cleanupHash -Force;$state|Add-Member -NotePropertyName CommonScriptHash -NotePropertyValue $commonHash -Force;$state|ConvertTo-Json -Depth 6|Set-Content $StateFile -Encoding UTF8
-$deployOutput=''|& "$env:windir\System32\CiTool.exe" -up $cip 2>&1;$deployExit=$LASTEXITCODE;$deployOutput|ForEach-Object{[IO.File]::AppendAllText([IO.Path]::GetFullPath($Log),([string]$_)+[Environment]::NewLine,$Utf8NoBom);Write-Output $_};if($deployExit -ne 0){throw "CiTool deployment failed: $deployExit"}
-$a=New-ScheduledTaskAction -Execute 'PowerShell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$cleanupScriptFile`"";$tr=New-ScheduledTaskTrigger -AtStartup;$pr=New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest;$taskTimeout=New-TimeSpan -Minutes 20;$se=New-ScheduledTaskSettingsSet -ExecutionTimeLimit $taskTimeout -StartWhenAvailable
+$deployOutput=& "$env:windir\System32\CiTool.exe" -up $cip 2>&1;$deployExit=$LASTEXITCODE;$deployOutput|ForEach-Object{[IO.File]::AppendAllText([IO.Path]::GetFullPath($Log),([string]$_)+[Environment]::NewLine,$Utf8NoBom);Write-Output $_};if($deployExit -ne 0){throw "CiTool deployment failed: $deployExit"}
+$a=New-ScheduledTaskAction -Execute 'PowerShell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$cleanupScriptFile`" -Mode ScheduledPostBoot";$tr=New-ScheduledTaskTrigger -AtStartup;$pr=New-ScheduledTaskPrincipal -UserId SYSTEM -LogonType ServiceAccount -RunLevel Highest;$taskTimeout=New-TimeSpan -Minutes 20;$se=New-ScheduledTaskSettingsSet -ExecutionTimeLimit $taskTimeout -StartWhenAvailable
 try{
  Register-ScheduledTask -TaskName $TaskName -Action $a -Trigger $tr -Principal $pr -Settings $se -Force|Out-Null
  $registered=Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
@@ -54,7 +54,7 @@ catch{
  Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
  $rb=& "$env:windir\System32\CiTool.exe" -rp $id 2>&1;$rbExit=$LASTEXITCODE;$rb|ForEach-Object{L ('Rollback: '+[string]$_)}
  if($rbExit -ne 0){L "ROLLBACK FAILED for policy {$id}. State and working files were preserved. Run exact-policy recovery before rebooting." 'ERROR';throw}
- Remove-Item $StateFile -Force -ErrorAction SilentlyContinue;L "Policy {$id} was rolled back because task setup failed." 'WARN';throw
+ $rollbackState=Get-Content $StateFile -Raw|ConvertFrom-Json;$rollbackState.Stage='RecoveryRequired';$rollbackState|Add-Member -NotePropertyName RecoveryRequired -NotePropertyValue $true -Force;$rollbackState|Add-Member -NotePropertyName RollbackCommandExitCode -NotePropertyValue $rbExit -Force;$rollbackState|ConvertTo-Json -Depth 6|Set-Content $StateFile -Encoding UTF8;L "Policy rollback command returned exit $rbExit after task setup failure. State was preserved for inventory verification." 'WARN';throw
 }
 $state=Get-Content $StateFile -Raw|ConvertFrom-Json;$state.Stage='RebootRequired';$state|ConvertTo-Json -Depth 6|Set-Content $StateFile -Encoding UTF8
 L "Policy {$id} and verified SYSTEM cleanup task installed." 'OK'
