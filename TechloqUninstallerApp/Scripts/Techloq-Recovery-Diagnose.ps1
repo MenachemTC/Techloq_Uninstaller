@@ -35,12 +35,18 @@ $events=@(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegri
 }|Format-List
 if($RemovePolicyAndTask){
     Write-Warning 'Explicit recovery requested: remove only the exact saved policy and cleanup task. No Techloq product cleanup will run.'
-    if($policyId){
+    if(-not$policyId){throw 'State.json does not contain a PolicyId. Task was preserved.'}
+    $before=Invoke-BoundedCiTool -Arguments @('-lp') -TimeoutSeconds 20
+    if(-not$before.Completed -or $before.ExitCode-ne 0){Set-TqState @{Stage='RecoveryRequired';RecoveryRequired=$true;PolicyInventoryUnknown=$true};throw 'Policy inventory is unknown. Task and State.json were preserved.'}
+    $presentBefore=$before.Output -match [regex]::Escape($policyId.Trim('{}'))
+    if($presentBefore){
         $remove=Invoke-BoundedCiTool -Arguments @('-rp',$policyId) -TimeoutSeconds 45
         Write-Output $remove.Output
-        if(-not$remove.Completed -or $remove.ExitCode-ne 0){Set-TqState @{Stage='RecoveryRequired';RecoveryRequired=$true;PolicyRemovalFailed=$true};throw 'Exact policy removal was not confirmed. Task and State.json were preserved.'}
-        Write-Output '[OK] Exact saved policy removal command completed.'
-    }
+        $after=Invoke-BoundedCiTool -Arguments @('-lp') -TimeoutSeconds 20
+        if(-not$after.Completed -or $after.ExitCode-ne 0){Set-TqState @{Stage='RecoveryRequired';RecoveryRequired=$true;PolicyInventoryUnknown=$true};throw 'Post-removal policy inventory is unknown. Task and State.json were preserved.'}
+        if($after.Output -match [regex]::Escape($policyId.Trim('{}'))){Set-TqState @{Stage='RecoveryRequired';RecoveryRequired=$true;PolicyRemovalFailed=$true};throw 'Exact policy is still present. Task and State.json were preserved.'}
+        Write-Output '[OK] Exact policy absence verified in CiTool inventory.'
+    }else{Write-Output '[OK] Exact policy was already absent from CiTool inventory.'}
     if($task){Unregister-ScheduledTask -TaskName $script:TechloqConfig.TaskName -Confirm:$false -ErrorAction Stop;Write-Output '[OK] Cleanup task removed.'}
-    Set-TqState @{Stage='RecoveryPolicyAndTaskRemoved';RecoveryRequired=$false;PolicyRemoved=$true}
+    Set-TqState @{Stage='RecoveryPolicyAndTaskRemoved';RecoveryRequired=$false;PolicyRemoved=$true;PolicyRemovalVerifiedByInventory=$true}
 }

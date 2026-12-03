@@ -60,6 +60,12 @@ function Invoke-CiToolWithTimeout {
         [pscustomobject]@{Completed=$true;ExitCode=$process.ExitCode;Output=($output-join [Environment]::NewLine)}
     }finally{Remove-Item $stdout,$stderr -Force -ErrorAction SilentlyContinue}
 }
+function Test-ExactPolicyPresence {
+    param([string]$PolicyId,[int]$TimeoutSeconds=20)
+    $inventory=Invoke-CiToolWithTimeout -Arguments @('-lp') -TimeoutSeconds $TimeoutSeconds
+    if(-not$inventory.Completed -or $inventory.ExitCode-ne 0){return [pscustomobject]@{Known=$false;Present=$null;Output=$inventory.Output}}
+    [pscustomobject]@{Known=$true;Present=($inventory.Output -match [regex]::Escape($PolicyId.Trim('{}')));Output=$inventory.Output}
+}
 try{
     Log "Cleanup started. Mode=$Mode."
     $state=Get-TqState
@@ -117,8 +123,12 @@ try{
     if($Mode -eq 'ScheduledPostBoot'){
         Log 'STAGE: removing exact temporary policy.'
         $policyId=[string](Get-TqPropertyValue $state 'PolicyId')
-        $policyResult=Invoke-CiToolWithTimeout -Arguments @('-rp',$policyId) -TimeoutSeconds 45
-        if(-not$policyResult.Completed -or $policyResult.ExitCode-ne 0){Set-TqState @{Stage='CleanupPartial';RecoveryRequired=$true;PolicyRemovalFailed=$true};Log "Exact policy removal not confirmed. $($policyResult.Output)" 'ERROR'}else{Set-TqState @{PolicyRemoved=$true};Log 'Exact saved policy removal command completed.' 'OK'}
+        $before=Test-ExactPolicyPresence -PolicyId $policyId -TimeoutSeconds 20
+        if($before.Known -and -not$before.Present){Set-TqState @{PolicyRemoved=$true;PolicyRemovalVerifiedByInventory=$true};Log 'Exact policy already absent from CiTool inventory.' 'OK'}else{
+            $policyResult=Invoke-CiToolWithTimeout -Arguments @('-rp',$policyId) -TimeoutSeconds 45
+            $after=Test-ExactPolicyPresence -PolicyId $policyId -TimeoutSeconds 20
+            if($after.Known -and -not$after.Present){Set-TqState @{PolicyRemoved=$true;PolicyRemovalVerifiedByInventory=$true};Log 'Exact policy absence verified in CiTool inventory.' 'OK'}else{Set-TqState @{Stage='CleanupPartial';RecoveryRequired=$true;PolicyRemovalFailed=$true;PolicyRemovalCommandExitCode=$policyResult.ExitCode};Log "Exact policy absence not verified. InventoryKnown=$($after.Known)" 'ERROR'}
+        }
     }else{Log 'MANUAL CLEANUP: exact policy and cleanup task intentionally preserved.' 'WARN'}
 
     Log 'STAGE: final verification.'
@@ -127,6 +137,13 @@ try{
     foreach($service in $script:TechloqConfig.Services){[void]$items.Add((Verify 'Service' $service {$stateNow=Get-TpdServiceState;$text=if($service-eq'tpd'){$stateNow.Text}else{(sc.exe query $service 2>&1|Out-String)};return ($text -notmatch 'FAILED\s+1060' -and $text -notmatch 'does not exist')}))}
     foreach($path in @($driver,$script:TechloqConfig.TpsPath,$script:TechloqConfig.ProductRoot,$script:TechloqConfig.LogFolder)){[void]$items.Add((Verify 'FileSystem' $path {Test-Path -LiteralPath $path}))}
     [void]$items.Add((Verify 'InstalledApp' 'Exact Techloq registration' {@(Get-TqExactUninstallKeys).Count-gt 0}))
+    foreach($key in @('HKLM:\SOFTWARE\WFA','HKLM:\SYSTEM\CurrentControlSet\Services\tpd','HKLM:\SYSTEM\CurrentControlSet\Services\tps','HKLM:\SYSTEM\CurrentControlSet\Services\WindowsFilterService','HKLM:\SYSTEM\CurrentControlSet\Services\WindowsFilterUpdateService','HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\tpd.sys','HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\tpd.sys','HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\tps')){[void]$items.Add((Verify 'Registry' $key {Test-Path $key}))}
+    [void]$items.Add((Verify 'StartMenu' $script:TechloqConfig.StartMenuFolder {Test-Path -LiteralPath $script:TechloqConfig.StartMenuFolder}))
+    foreach($store in @('Root','CA')){$certificatePath="Cert:\LocalMachine\${store}\$($script:TechloqConfig.CertificateThumbprint)";[void]$items.Add((Verify 'Certificate' $certificatePath {Test-Path -LiteralPath $certificatePath}))}
+    foreach($key in @("HKLM:\SOFTWARE\Google\Chrome\Extensions\$($script:TechloqConfig.ExtensionId)","HKLM:\SOFTWARE\WOW6432Node\Google\Chrome\Extensions\$($script:TechloqConfig.ExtensionId)","HKLM:\SOFTWARE\Microsoft\Edge\Extensions\$($script:TechloqConfig.ExtensionId)","HKLM:\SOFTWARE\WOW6432Node\Microsoft\Edge\Extensions\$($script:TechloqConfig.ExtensionId)")){[void]$items.Add((Verify 'BrowserExtension' $key {Test-Path $key}))}
+    $verifyRulePath='HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules'
+    foreach($ruleName in $script:TechloqConfig.FirewallRuleNames){[void]$items.Add((Verify 'FirewallRegistryValue' $ruleName {$obj=Get-ItemProperty $verifyRulePath -ErrorAction SilentlyContinue;return ($null-ne$obj -and $null-ne$obj.PSObject.Properties[$ruleName])}))}
+    [void]$items.Add((New-TqResult 'InstallerCache' $script:TechloqConfig.InstallerCache 'Retained' 'Retained by design unless exact setup metadata is safely revalidated.'))
     [void]$items.Add((New-TqResult 'SetupFirewallRule' 'TechloqFilterSetup' 'Skipped' 'Deletion intentionally disabled.'))
     [void]$items.Add((New-TqResult 'InstallerTemp' 'mia* folders' 'Skipped' 'Broad enumeration intentionally disabled.'))
     $remaining=@($items|Where-Object Status -eq 'Remaining').Count;$unknown=@($items|Where-Object Status -eq 'Unknown').Count

@@ -24,7 +24,7 @@ public partial class MainWindow : Window
     {
         var root = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            "TechloqUninstaller", "Scripts", "1.2.0");
+            "TechloqUninstaller", "Scripts", "1.3.0");
         Directory.CreateDirectory(root);
         var assembly = Assembly.GetExecutingAssembly();
         const string prefix = "TechloqUninstaller.Scripts.";
